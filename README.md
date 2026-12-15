@@ -1,10 +1,9 @@
 # 🏦 Bancos, ISPB & Contas Pro API • Base Oficial BACEN, DV de Contas e IBAN
 
-> **API e SDK oficial na borda Cloudflare Anycast (<2ms) com a lista oficial de instituições do Banco Central (participantes do STR e do Pix). Inclui código COMPE, ISPB, CNPJ, modalidade Pix, validação de dígito verificador de agência e conta, IBAN brasileiro e identificação do banco emissor de boletos.**
+> **API e SDK para Cloudflare Workers com a lista oficial de instituições do Banco Central (participantes do STR e do Pix). Inclui código COMPE, ISPB, CNPJ, modalidade Pix, validação de dígito verificador de agência e conta, IBAN brasileiro e identificação do banco emissor de boletos.**
 
-[![Status](https://img.shields.io/badge/Status-Produção%20Tier--1-success.svg)](#)
-[![Infra](https://img.shields.io/badge/Infra-Cloudflare%20Workers%20Anycast-orange.svg)](#)
-[![Fonte](https://img.shields.io/badge/Fonte-Banco%20Central%20do%20Brasil-blue.svg)](#)
+[![Runtime](https://img.shields.io/badge/Runtime-Cloudflare%20Workers-orange.svg)](https://workers.cloudflare.com)
+[![Fonte](https://img.shields.io/badge/Fonte-Banco%20Central%20do%20Brasil-blue.svg)](https://www.bcb.gov.br/estabilidadefinanceira/participantesstr)
 [![License](https://img.shields.io/badge/License-MIT-purple.svg)](LICENSE)
 
 ---
@@ -40,15 +39,11 @@ npm test
 
 ---
 
-## 📦 Planos
+## 🔓 Acesso e limites (antiabuso)
 
-| Plano | Limite RPM | Cota Diária | Prefixo de Chave |
-|---|---|---|---|
-| **Free / Sandbox** | 30 RPM | 500 req/dia | (sem chave) |
-| **Starter** | 60 RPM | 86.400 req/dia | `bco_start_` / `pnt_start_` |
-| **Pro** | 300 RPM | 250.000 req/dia | `bco_pro_` / `pnt_pro_` |
-| **Business** | 1.200 RPM | 1.000.000 req/dia | `bco_biz_` / `pnt_biz_` |
-| **Master Admin** | 3.000 RPM | Ilimitada | `bco_master_` / `pnt_master_` |
+Sem chave de API: nenhuma chave é exigida nem eleva o limite. Leitura pública com limite por IP de **30 req/min e 500 req/dia** (janelas em memória por isolate), corpo POST até 16 KB, query até 4 KB, métodos diferentes de GET/POST/OPTIONS retornam `405`. Respostas com dados de conta/chave Pix/IBAN/boleto vão com `Cache-Control: no-store`; listagem pública de instituições pode ter cache público de 1h.
+
+> **Estado em 2026-12-15:** o host documentado `bancos-pro-api.maputo2.workers.dev` respondeu `404` (Worker não publicado nessa conta). Os exemplos abaixo só funcionam depois de um deploy confirmado; não trate este README como prova de produção no ar.
 
 ---
 
@@ -78,8 +73,7 @@ curl "https://bancos-pro-api.maputo2.workers.dev/api/bancos/conta/validar?banco=
 ```javascript
 import { BancosPro } from 'bancos-pro';
 
-BancosPro.configure({ apiKey: process.env.PONTE_API_KEY });
-
+// Sem chave: nao configure apiKey.
 const itau = await BancosPro.porCodigo('341');
 const conta = await BancosPro.validarConta({ banco: '001', agencia: '1584-9', conta: '00210169-6' });
 const iban = await BancosPro.gerarIban({ banco: '104', agencia: '00001', conta: '0009795493' });
