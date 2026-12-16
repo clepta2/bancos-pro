@@ -41,9 +41,9 @@ npm test
 
 ## 🔓 Acesso e limites (antiabuso)
 
-Sem chave de API: nenhuma chave é exigida nem eleva o limite. Leitura pública com limite por IP de **30 req/min e 500 req/dia** (janelas em memória por isolate), corpo POST até 16 KB, query até 4 KB, métodos diferentes de GET/POST/OPTIONS retornam `405`. Respostas com dados de conta/chave Pix/IBAN/boleto vão com `Cache-Control: no-store`; listagem pública de instituições pode ter cache público de 1h.
+Sem chave de API: nenhuma chave é exigida nem eleva o limite (chave falsa não muda nada). Neste repo: limite por IP de **30 req/min e 500 req/dia** (janelas em memória por isolate), headers `X-RateLimit-Limit/Remaining/Reset` em toda resposta (expostos no CORS) e `Retry-After` no 429, corpo POST até 16 KB, query até 4 KB, métodos diferentes de GET/POST/OPTIONS retornam `405` com `Allow`. Rotas sensíveis (`conta/validar`, `iban/gerar`, `pix/validar`) são **só POST** com JSON no corpo — GET retorna 405 e agência/conta/chave não vão na URL. Respostas com dados de conta/chave Pix/IBAN/boleto vão com `Cache-Control: no-store`; listagem pública de instituições pode ter cache público de 1h.
 
-> **Estado em 2026-12-15:** host público vivo `https://bancos-pro-api.sharlayout.workers.dev` (`GET /health` 200 sem chave; busca `q=itau` sem acento encontra Itaú 341). Atenção à divergência: o Worker vivo é uma versão simplificada (30 bancos principais, limite 120 req/min por IP) e **não** é a engine completa deste repositório (base BACEN completa, limite 30/min e 500/dia descrito acima). Não publique o repo por cima do vivo sem decidir essa divergência — pode mudar respostas e limites.
+> **Estado em 2026-12-15:** host público vivo `https://bancos-pro-api.sharlayout.workers.dev` sem chave: 464 instituições da lista STR do BCB, limite 120 req/min por IP (binding Rate Limiting por colo + fallback local), headers `X-RateLimit-Limit/Remaining/Reset/Scope` expostos no CORS, `Retry-After` no 429, leitura com cache público de 1 dia e `conta/validar` só por POST (GET retorna 405 `Allow: POST, OPTIONS`, `Cache-Control: no-store`, campos `valido` + `formatoValido` + `digitoVerificadorConferido:false` — no vivo é só formato, o DV não é conferido). Atenção à divergência: o vivo **não** é a engine completa deste repositório (base BACEN completa com DV/IBAN/boleto, limite 30/min e 500/dia descrito acima). Não publique o repo por cima do vivo sem decidir essa divergência — pode mudar respostas e limites.
 
 ---
 
@@ -56,14 +56,14 @@ Sem chave de API: nenhuma chave é exigida nem eleva o limite. Leitura pública 
 | GET | `/api/bancos/ispb/:ispb` | Consulta por ISPB |
 | GET | `/api/bancos/cnpj/:cnpj` | Consulta por CNPJ |
 | GET | `/api/bancos/estatisticas` | Totais por tipo de instituição |
-| GET/POST | `/api/bancos/conta/validar?banco=&agencia=&conta=` | Valida o DV de agência e conta |
-| GET/POST | `/api/bancos/iban/gerar?banco=&agencia=&conta=&tipoConta=C` | Gera IBAN |
+| POST | `/api/bancos/conta/validar` JSON `{banco,agencia,conta}` | Valida formato/DV de agência e conta (resposta traz `valido`, `formatoValido`, `digitoVerificadorConferido`, `verificacao` e `aviso`) |
+| POST | `/api/bancos/iban/gerar` JSON `{banco,agencia,conta,tipoConta}` | Gera IBAN |
 | GET | `/api/bancos/iban/validar/:iban` | Valida e decompõe IBAN |
 | GET | `/api/bancos/boleto/:linha` | Identifica o banco emissor do boleto |
-| GET | `/api/bancos/pix/validar?chave=` | Valida e normaliza chave Pix (CPF, CNPJ, Email, E.164, EVP UUIDv4) |
+| POST | `/api/bancos/pix/validar` JSON `{chave}` | Valida e normaliza chave Pix (CPF, CNPJ, Email, E.164, EVP UUIDv4) |
 
 ```bash
-curl "https://bancos-pro-api.sharlayout.workers.dev/api/bancos/conta/validar?banco=341&agencia=2545&conta=02366-1"
+curl -X POST "https://bancos-pro-api.sharlayout.workers.dev/api/bancos/conta/validar" -H "Content-Type: application/json" -d '{"banco":"341","agencia":"1234","conta":"12345-6"}'  # sem chave; no vivo, só formato
 ```
 
 ---

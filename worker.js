@@ -25,6 +25,7 @@ const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
   'Access-Control-Allow-Headers': 'Content-Type',
+  'Access-Control-Expose-Headers': 'X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Reset, Retry-After, Allow',
   'Access-Control-Max-Age': '86400',
   'X-Content-Type-Options': 'nosniff',
   'X-Frame-Options': 'DENY',
@@ -57,7 +58,7 @@ function aplicarRateLimit(keyId, config) {
     return { ok: false, error: 'RATE_LIMIT_EXCEEDED', message: `Limite público de ${config.rpm} RPM excedido.`, resetEmSegundos: Math.ceil((m.resetAt - now) / 1000) };
   }
   d.count++; m.count++;
-  return { ok: true, rpmRestante: Math.max(0, config.rpm - m.count) };
+  return { ok: true, rpmRestante: Math.max(0, config.rpm - m.count), resetAt: m.resetAt };
 }
 
 function json(data, status = 200, extra = {}) {
@@ -68,7 +69,7 @@ function json(data, status = 200, extra = {}) {
 }
 
 async function lerParametros(request, url) {
-  const p = Object.fromEntries(url.searchParams.entries());
+  const p = request.method === 'POST' ? {} : Object.fromEntries(url.searchParams.entries());
   if (request.method === 'POST') {
     const texto = await request.text();
     if (texto.length > 16384) { const e = new Error('CORPO_MUITO_GRANDE'); e.status = 413; throw e; }
@@ -85,22 +86,29 @@ export default {
     const url = new URL(request.url);
     const path = url.pathname.replace(/\/$/, '') || '/';
 
-    if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS_HEADERS });
-    if (request.method !== 'GET' && request.method !== 'POST') {
-      return json({ ok: false, erro: 'METODO_NAO_PERMITIDO' }, 405, { Allow: 'GET, POST, OPTIONS', 'Cache-Control': 'no-store' });
-    }
-    if (url.search.length > 4096) return json({ ok: false, erro: 'QUERY_MUITO_GRANDE' }, 414, { 'Cache-Control': 'no-store' });
-
     const rate = aplicarRateLimit(bucketPorIp(request), LIMITE_PUBLICO);
-    if (!rate.ok) return json(rate, 429, { 'Retry-After': String(rate.resetEmSegundos || 60), 'Cache-Control': 'no-store' });
-
-    const rh = { 'Cache-Control': 'no-store' };
+    const rh = {
+      'Cache-Control': 'no-store',
+      'X-RateLimit-Limit': String(LIMITE_PUBLICO.rpm),
+      'X-RateLimit-Remaining': String(rate.ok ? rate.rpmRestante : 0),
+      'X-RateLimit-Reset': String(Math.ceil((rate.resetAt || Date.now() + 60000) / 1000))
+    };
+    if (!rate.ok) return json(rate, 429, { ...rh, 'Retry-After': String(rate.resetEmSegundos || 60) });
+    if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: { ...CORS_HEADERS, ...rh } });
+    const ROTAS_SENSIVEIS = ['/api/bancos/conta/validar', '/api/bancos/validar-conta', '/api/bancos/iban/gerar', '/api/bancos/pix/validar', '/api/bancos/validar-pix'];
+    if (request.method === 'GET' && ROTAS_SENSIVEIS.includes(path)) {
+      return json({ ok: false, erro: 'METODO_NAO_PERMITIDO', mensagem: 'Use POST com JSON no corpo; agencia/conta/chave nao vao na URL.' }, 405, { ...rh, Allow: 'POST, OPTIONS' });
+    }
+    if (request.method !== 'GET' && request.method !== 'POST') {
+      return json({ ok: false, erro: 'METODO_NAO_PERMITIDO' }, 405, { ...rh, Allow: 'GET, POST, OPTIONS' });
+    }
+    if (url.search.length > 4096) return json({ ok: false, erro: 'QUERY_MUITO_GRANDE' }, 414, rh);
 
     try {
       const p = await lerParametros(request, url);
 
       if (path === '/' || path === '/health' || path === '/status' || path === '/api/bancos/health') {
-        return json({ ok: true, servico: 'Bancos, ISPB & Contas Pro API', versao: '1.0.0', baseAtualizadaEm: BANCOS_DB_GERADO_EM }, 200, rh);
+        return json({ ok: true, servico: 'Bancos, ISPB & Contas Pro API', versao: '1.0.0', semChave: true, baseAtualizadaEm: BANCOS_DB_GERADO_EM, rotas: ['GET /api/bancos?q=', 'GET /api/bancos/:codigo', 'POST /api/bancos/conta/validar'] }, 200, rh);
       }
 
       if (path === '/api/bancos' || path === '/api/bancos/lista' || path === '/api/bancos/buscar') {
@@ -115,8 +123,14 @@ export default {
       }
 
       if (path === '/api/bancos/conta/validar' || path === '/api/bancos/validar-conta') {
-        const r = validarConta({ banco: p.banco, agencia: p.agencia, conta: p.conta });
-        return json({ ...r, bancosComAlgoritmoDv: r.ok ? undefined : BANCOS_COM_VALIDACAO_DV }, r.ok ? 200 : 400, rh);
+        const r = validarConta({ banco: p.banco || p.codigo, agencia: p.agencia, conta: p.conta });
+        return json({
+          ...r,
+          formatoValido: Boolean(r.valido ?? r.ok),
+          digitoVerificadorConferido: r.verificacao === 'conferido',
+          aviso: (r.aviso ? r.aviso + ' ' : '') + 'valido/formatoValido nao garante que a conta existe.',
+          bancosComAlgoritmoDv: r.ok ? undefined : BANCOS_COM_VALIDACAO_DV
+        }, r.ok ? 200 : 400, rh);
       }
 
       if (path === '/api/bancos/iban/gerar') {

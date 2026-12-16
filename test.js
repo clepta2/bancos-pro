@@ -126,14 +126,14 @@ await t('HTTP ISPB, CNPJ e 404', async () => {
   assert.equal((await call('/api/bancos/998')).res.status, 404);
 });
 
-await t('HTTP POST validar conta e GET gerar IBAN', async () => {
+await t('HTTP POST validar conta e POST gerar IBAN', async () => {
   const { body } = await call('/api/bancos/conta/validar', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ banco: '341', agencia: '2545', conta: '02366-1' })
   });
   assert.equal(body.valido, true);
-  const ib = await call('/api/bancos/iban/gerar?banco=104&agencia=1&conta=0009795493');
+  const ib = await call('/api/bancos/iban/gerar', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ banco: '104', agencia: '1', conta: '0009795493' }) });
   assert.equal(ib.body.ok, true);
   assert.equal((await call('/api/bancos/iban/validar/' + ib.body.iban)).body.valido, true);
 });
@@ -153,7 +153,7 @@ await t('Validação e classificação de chave Pix (DICT BACEN)', async () => {
   assert.equal(evp.tipo, 'EVP_ALEATORIA');
 
   // E-mail
-  const email = validarChavePix('financeiro@ponte.ozpro.com.br');
+  const email = validarChavePix('financeiro@exemplo.com.br');
   assert.equal(email.valida, true);
   assert.equal(email.tipo, 'EMAIL');
 
@@ -169,9 +169,32 @@ await t('Validação e classificação de chave Pix (DICT BACEN)', async () => {
   assert.equal(cpfInvalido.valida, false);
 
   // Endpoint HTTP
-  const httpPix = await call('/api/bancos/pix/validar?chave=financeiro@ponte.ozpro.com.br');
+  const httpPix = await call('/api/bancos/pix/validar', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ chave: 'financeiro@exemplo.com.br' }) });
   assert.equal(httpPix.body.tipo, 'EMAIL');
   assert.equal(httpPix.body.valida, true);
 });
 
 console.log(`\n🎉 Todos os ${pass} testes do Bancos Pro passaram!`);
+
+// --- Worker HTTP: antiabuso sem chave, POST sensivel, headers de cota ---
+{
+  const req = (path, opt = {}) => worker.fetch(new Request('https://x' + path, { ...opt, headers: { 'cf-connecting-ip': '1.2.3.4', 'Content-Type': 'application/json', ...(opt.headers || {}) } }));
+  let r = await req('/api/bancos/conta/validar?banco=341&agencia=1234&conta=12345-6');
+  assert.equal(r.status, 405, 'GET conta/validar recusado');
+  assert.equal(r.headers.get('allow'), 'POST, OPTIONS');
+  assert.equal(r.headers.get('x-ratelimit-limit'), '30');
+  assert.equal(r.headers.get('cache-control'), 'no-store');
+  r = await req('/api/bancos/conta/validar', { method: 'POST', body: JSON.stringify({ banco: '341', agencia: '2545', conta: '02366-1' }) });
+  let j = await r.json();
+  assert.equal(r.status, 200);
+  assert.equal(j.valido, true);
+  assert.equal(j.formatoValido, true);
+  assert.ok('digitoVerificadorConferido' in j && j.aviso.length > 20);
+  r = await req('/api/bancos/341', { method: 'PUT', headers: { 'x-api-key': 'falsa123456789012' } });
+  assert.equal(r.status, 405);
+  assert.equal(r.headers.get('x-ratelimit-limit'), '30', 'chave falsa nao eleva');
+  r = await req('/api/bancos/341', { method: 'DELETE' });
+  assert.equal(r.status, 405);
+  assert.ok(r.headers.get('allow'));
+  console.log('Worker bancos: POST sensivel + headers de cota OK');
+}
