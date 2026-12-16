@@ -1,10 +1,9 @@
 # 🏦 Bancos, ISPB & Contas Pro API • Base Oficial BACEN, DV de Contas e IBAN
 
-> **API e SDK oficial na borda Cloudflare Anycast (<2ms) com a lista oficial de instituições do Banco Central (participantes do STR e do Pix). Inclui código COMPE, ISPB, CNPJ, modalidade Pix, validação de dígito verificador de agência e conta, IBAN brasileiro e identificação do banco emissor de boletos.**
+> **API e SDK para Cloudflare Workers com a lista oficial de instituições do Banco Central (participantes do STR e do Pix). Inclui código COMPE, ISPB, CNPJ, modalidade Pix, validação de dígito verificador de agência e conta, IBAN brasileiro e identificação do banco emissor de boletos.**
 
-[![Status](https://img.shields.io/badge/Status-Produção%20Tier--1-success.svg)](#)
-[![Infra](https://img.shields.io/badge/Infra-Cloudflare%20Workers%20Anycast-orange.svg)](#)
-[![Fonte](https://img.shields.io/badge/Fonte-Banco%20Central%20do%20Brasil-blue.svg)](#)
+[![Runtime](https://img.shields.io/badge/Runtime-Cloudflare%20Workers-orange.svg)](https://workers.cloudflare.com)
+[![Fonte](https://img.shields.io/badge/Fonte-Banco%20Central%20do%20Brasil-blue.svg)](https://www.bcb.gov.br/estabilidadefinanceira/participantesstr)
 [![License](https://img.shields.io/badge/License-MIT-purple.svg)](LICENSE)
 
 ---
@@ -40,15 +39,11 @@ npm test
 
 ---
 
-## 📦 Planos
+## 🔓 Acesso e limites (antiabuso)
 
-| Plano | Limite RPM | Cota Diária | Prefixo de Chave |
-|---|---|---|---|
-| **Free / Sandbox** | 30 RPM | 500 req/dia | (sem chave) |
-| **Starter** | 60 RPM | 86.400 req/dia | `bco_start_` / `pnt_start_` |
-| **Pro** | 300 RPM | 250.000 req/dia | `bco_pro_` / `pnt_pro_` |
-| **Business** | 1.200 RPM | 1.000.000 req/dia | `bco_biz_` / `pnt_biz_` |
-| **Master Admin** | 3.000 RPM | Ilimitada | `bco_master_` / `pnt_master_` |
+Sem chave de API: nenhuma chave é exigida nem eleva o limite (chave falsa não muda nada). Neste repo: limite por IP de **30 req/min e 500 req/dia** (janelas em memória por isolate), headers `X-RateLimit-Limit/Remaining/Reset` em toda resposta (expostos no CORS) e `Retry-After` no 429, corpo POST até 16 KB, query até 4 KB, métodos diferentes de GET/POST/OPTIONS retornam `405` com `Allow`. Rotas sensíveis (`conta/validar`, `iban/gerar`, `pix/validar`) são **só POST** com JSON no corpo — GET retorna 405 e agência/conta/chave não vão na URL. Respostas com dados de conta/chave Pix/IBAN/boleto vão com `Cache-Control: no-store`; listagem pública de instituições pode ter cache público de 1h.
+
+> **Estado em 2026-12-15:** host público vivo `https://bancos-pro-api.sharlayout.workers.dev` sem chave: 464 instituições da lista STR do BCB, limite 120 req/min por IP (binding Rate Limiting por colo + fallback local), headers `X-RateLimit-Limit/Remaining/Reset/Scope` expostos no CORS, `Retry-After` no 429, leitura com cache público de 1 dia e `conta/validar` só por POST (GET retorna 405 `Allow: POST, OPTIONS`, `Cache-Control: no-store`, campos `valido` + `formatoValido` + `digitoVerificadorConferido:false` — no vivo é só formato, o DV não é conferido). Atenção à divergência: o vivo **não** é a engine completa deste repositório (base BACEN completa com DV/IBAN/boleto, limite 30/min e 500/dia descrito acima). Não publique o repo por cima do vivo sem decidir essa divergência — pode mudar respostas e limites.
 
 ---
 
@@ -61,14 +56,14 @@ npm test
 | GET | `/api/bancos/ispb/:ispb` | Consulta por ISPB |
 | GET | `/api/bancos/cnpj/:cnpj` | Consulta por CNPJ |
 | GET | `/api/bancos/estatisticas` | Totais por tipo de instituição |
-| GET/POST | `/api/bancos/conta/validar?banco=&agencia=&conta=` | Valida o DV de agência e conta |
-| GET/POST | `/api/bancos/iban/gerar?banco=&agencia=&conta=&tipoConta=C` | Gera IBAN |
+| POST | `/api/bancos/conta/validar` JSON `{banco,agencia,conta}` | Valida formato/DV de agência e conta (resposta traz `valido`, `formatoValido`, `digitoVerificadorConferido`, `verificacao` e `aviso`) |
+| POST | `/api/bancos/iban/gerar` JSON `{banco,agencia,conta,tipoConta}` | Gera IBAN |
 | GET | `/api/bancos/iban/validar/:iban` | Valida e decompõe IBAN |
 | GET | `/api/bancos/boleto/:linha` | Identifica o banco emissor do boleto |
-| GET | `/api/bancos/pix/validar?chave=` | Valida e normaliza chave Pix (CPF, CNPJ, Email, E.164, EVP UUIDv4) |
+| POST | `/api/bancos/pix/validar` JSON `{chave}` | Valida e normaliza chave Pix (CPF, CNPJ, Email, E.164, EVP UUIDv4) |
 
 ```bash
-curl "https://bancos-pro-api.maputo2.workers.dev/api/bancos/conta/validar?banco=341&agencia=2545&conta=02366-1"
+curl -X POST "https://bancos-pro-api.sharlayout.workers.dev/api/bancos/conta/validar" -H "Content-Type: application/json" -d '{"banco":"341","agencia":"1234","conta":"12345-6"}'  # sem chave; no vivo, só formato
 ```
 
 ---
@@ -78,8 +73,7 @@ curl "https://bancos-pro-api.maputo2.workers.dev/api/bancos/conta/validar?banco=
 ```javascript
 import { BancosPro } from 'bancos-pro';
 
-BancosPro.configure({ apiKey: process.env.PONTE_API_KEY });
-
+// Sem chave: nao configure apiKey.
 const itau = await BancosPro.porCodigo('341');
 const conta = await BancosPro.validarConta({ banco: '001', agencia: '1584-9', conta: '00210169-6' });
 const iban = await BancosPro.gerarIban({ banco: '104', agencia: '00001', conta: '0009795493' });

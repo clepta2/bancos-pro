@@ -24,44 +24,25 @@ import {
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type, Authorization, x-api-key',
+  'Access-Control-Allow-Headers': 'Content-Type',
+  'Access-Control-Expose-Headers': 'X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Reset, Retry-After, Allow',
   'Access-Control-Max-Age': '86400',
   'X-Content-Type-Options': 'nosniff',
   'X-Frame-Options': 'DENY',
-  'Referrer-Policy': 'strict-origin-when-cross-origin',
-  'X-Ponte-Version': '3.0.0'
+  'Referrer-Policy': 'strict-origin-when-cross-origin'
 };
 
-const PLANOS_CONFIG = {
-  free: { nome: 'Free / Sandbox', rpm: 30, cotaDiaria: 500 },
-  starter: { nome: 'Starter 86.400 (1 req/s)', rpm: 60, cotaDiaria: 86400 },
-  pro: { nome: 'Pro (5 req/s)', rpm: 300, cotaDiaria: 250000 },
-  business: { nome: 'Business (20 req/s)', rpm: 1200, cotaDiaria: 1000000 },
-  master: { nome: 'Master Admin (Bypass)', rpm: 3000, cotaDiaria: Infinity }
-};
-
-const PREFIXOS = [
-  ['master', ['bco_master_', 'pnt_master_']],
-  ['business', ['bco_biz_', 'pnt_biz_']],
-  ['pro', ['bco_pro_', 'pnt_pro_']],
-  ['starter', ['bco_start_', 'pnt_start_']]
-];
+const LIMITE_PUBLICO = { rpm: 30, cotaDiaria: 500 };
 
 const minuteBuckets = new Map();
 const dailyBuckets = new Map();
-const BOOT_TIME = Date.now();
 
-function resolverPlano(request, url) {
-  const auth = request.headers.get('Authorization') || '';
-  const token = (auth.startsWith('Bearer ') ? auth.slice(7) : (request.headers.get('x-api-key') || url.searchParams.get('key') || '')).trim();
-  if (!token) {
-    const ip = request.headers.get('cf-connecting-ip') || 'anonymous_ip';
-    return { plano: 'free', keyId: `ip_${ip}`, config: PLANOS_CONFIG.free };
-  }
-  for (const [plano, prefixos] of PREFIXOS) {
-    if (prefixos.some(p => token.startsWith(p))) return { plano, keyId: token, config: PLANOS_CONFIG[plano] };
-  }
-  return { plano: 'free', keyId: token, config: PLANOS_CONFIG.free };
+function bucketPorIp(request) {
+  // Sem chave obrigatoria e sem elevacao por prefixo: limite publico por IP.
+  const ip = request.headers.get('cf-connecting-ip') || 'sem-ip';
+  let h = 2166136261;
+  for (let i = 0; i < ip.length; i++) { h ^= ip.charCodeAt(i); h = Math.imul(h, 16777619); }
+  return 'ip_' + (h >>> 0).toString(36);
 }
 
 function aplicarRateLimit(keyId, config) {
@@ -70,15 +51,14 @@ function aplicarRateLimit(keyId, config) {
   if (!d || now > d.resetAt) { d = { count: 0, resetAt: now + 86400000 }; dailyBuckets.set(keyId, d); }
   let m = minuteBuckets.get(keyId);
   if (!m || now > m.resetAt) { m = { count: 0, resetAt: now + 60000 }; minuteBuckets.set(keyId, m); }
-  const isMaster = config.cotaDiaria === Infinity;
-  if (!isMaster && d.count >= config.cotaDiaria) {
-    return { ok: false, error: 'DAILY_LIMIT_EXCEEDED', message: `Cota diária excedida para o plano ${config.nome}.`, resetEmSegundos: Math.ceil((d.resetAt - now) / 1000) };
+  if (d.count >= config.cotaDiaria) {
+    return { ok: false, error: 'DAILY_LIMIT_EXCEEDED', message: 'Cota diária pública excedida.', resetEmSegundos: Math.ceil((d.resetAt - now) / 1000) };
   }
-  if (!isMaster && m.count >= config.rpm) {
-    return { ok: false, error: 'RATE_LIMIT_EXCEEDED', message: `Limite de ${config.rpm} RPM excedido.`, resetEmSegundos: Math.ceil((m.resetAt - now) / 1000) };
+  if (m.count >= config.rpm) {
+    return { ok: false, error: 'RATE_LIMIT_EXCEEDED', message: `Limite público de ${config.rpm} RPM excedido.`, resetEmSegundos: Math.ceil((m.resetAt - now) / 1000) };
   }
   d.count++; m.count++;
-  return { ok: true, rpmRestante: Math.max(0, config.rpm - m.count) };
+  return { ok: true, rpmRestante: Math.max(0, config.rpm - m.count), resetAt: m.resetAt };
 }
 
 function json(data, status = 200, extra = {}) {
@@ -89,9 +69,11 @@ function json(data, status = 200, extra = {}) {
 }
 
 async function lerParametros(request, url) {
-  const p = Object.fromEntries(url.searchParams.entries());
+  const p = request.method === 'POST' ? {} : Object.fromEntries(url.searchParams.entries());
   if (request.method === 'POST') {
-    try { Object.assign(p, await request.json()); } catch (_) { /* corpo vazio ou inválido: usa só a query */ }
+    const texto = await request.text();
+    if (texto.length > 16384) { const e = new Error('CORPO_MUITO_GRANDE'); e.status = 413; throw e; }
+    if (texto) { try { Object.assign(p, JSON.parse(texto)); } catch (_) { /* usa so a query */ } }
   }
   return p;
 }
@@ -101,47 +83,32 @@ const bool = v => v === true || v === 'true' || v === '1';
 
 export default {
   async fetch(request) {
-    const t0 = performance.now();
     const url = new URL(request.url);
     const path = url.pathname.replace(/\/$/, '') || '/';
 
-    if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS_HEADERS });
-
-    const { plano, keyId, config } = resolverPlano(request, url);
-    const rate = aplicarRateLimit(keyId, config);
-    if (!rate.ok) return json(rate, 429, { 'Retry-After': String(rate.resetEmSegundos || 60) });
-
+    const rate = aplicarRateLimit(bucketPorIp(request), LIMITE_PUBLICO);
     const rh = {
-      'x-bancos-plan': plano,
-      'x-bancos-ratelimit-limit': String(config.rpm),
-      'x-bancos-ratelimit-remaining': String(rate.rpmRestante),
-      'x-bancos-edge-latency': `${Math.max(1, Math.round(performance.now() - t0))}ms`
+      'Cache-Control': 'no-store',
+      'X-RateLimit-Limit': String(LIMITE_PUBLICO.rpm),
+      'X-RateLimit-Remaining': String(rate.ok ? rate.rpmRestante : 0),
+      'X-RateLimit-Reset': String(Math.ceil((rate.resetAt || Date.now() + 60000) / 1000))
     };
+    if (!rate.ok) return json(rate, 429, { ...rh, 'Retry-After': String(rate.resetEmSegundos || 60) });
+    if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: { ...CORS_HEADERS, ...rh } });
+    const ROTAS_SENSIVEIS = ['/api/bancos/conta/validar', '/api/bancos/validar-conta', '/api/bancos/iban/gerar', '/api/bancos/pix/validar', '/api/bancos/validar-pix'];
+    if (request.method === 'GET' && ROTAS_SENSIVEIS.includes(path)) {
+      return json({ ok: false, erro: 'METODO_NAO_PERMITIDO', mensagem: 'Use POST com JSON no corpo; agencia/conta/chave nao vao na URL.' }, 405, { ...rh, Allow: 'POST, OPTIONS' });
+    }
+    if (request.method !== 'GET' && request.method !== 'POST') {
+      return json({ ok: false, erro: 'METODO_NAO_PERMITIDO' }, 405, { ...rh, Allow: 'GET, POST, OPTIONS' });
+    }
+    if (url.search.length > 4096) return json({ ok: false, erro: 'QUERY_MUITO_GRANDE' }, 414, rh);
 
     try {
       const p = await lerParametros(request, url);
 
       if (path === '/' || path === '/health' || path === '/status' || path === '/api/bancos/health') {
-        return json({
-          ok: true,
-          servico: 'Bancos, ISPB & Contas Pro API',
-          versao: '1.0.0',
-          borda: 'Cloudflare Workers Anycast (<2ms)',
-          uptimeSegundos: Math.floor((Date.now() - BOOT_TIME) / 1000),
-          planoAtivo: config.nome,
-          baseAtualizadaEm: BANCOS_DB_GERADO_EM,
-          rotas: [
-            'GET /api/bancos?q=nubank&pix=true&compe=true&pagina=1&limite=50',
-            'GET /api/bancos/:codigo',
-            'GET /api/bancos/ispb/:ispb',
-            'GET /api/bancos/cnpj/:cnpj',
-            'GET /api/bancos/estatisticas',
-            'GET|POST /api/bancos/conta/validar?banco=341&agencia=2545&conta=02366-1',
-            'GET|POST /api/bancos/iban/gerar?banco=001&agencia=1584&conta=00210169-6',
-            'GET /api/bancos/iban/validar/:iban',
-            'GET /api/bancos/boleto/:linhaDigitavel'
-          ]
-        }, 200, rh);
+        return json({ ok: true, servico: 'Bancos, ISPB & Contas Pro API', versao: '1.0.0', semChave: true, baseAtualizadaEm: BANCOS_DB_GERADO_EM, rotas: ['GET /api/bancos?q=', 'GET /api/bancos/:codigo', 'POST /api/bancos/conta/validar'] }, 200, rh);
       }
 
       if (path === '/api/bancos' || path === '/api/bancos/lista' || path === '/api/bancos/buscar') {
@@ -156,8 +123,14 @@ export default {
       }
 
       if (path === '/api/bancos/conta/validar' || path === '/api/bancos/validar-conta') {
-        const r = validarConta({ banco: p.banco, agencia: p.agencia, conta: p.conta });
-        return json({ ...r, bancosComAlgoritmoDv: r.ok ? undefined : BANCOS_COM_VALIDACAO_DV }, r.ok ? 200 : 400, rh);
+        const r = validarConta({ banco: p.banco || p.codigo, agencia: p.agencia, conta: p.conta });
+        return json({
+          ...r,
+          formatoValido: Boolean(r.valido ?? r.ok),
+          digitoVerificadorConferido: r.verificacao === 'conferido',
+          aviso: (r.aviso ? r.aviso + ' ' : '') + 'valido/formatoValido nao garante que a conta existe.',
+          bancosComAlgoritmoDv: r.ok ? undefined : BANCOS_COM_VALIDACAO_DV
+        }, r.ok ? 200 : 400, rh);
       }
 
       if (path === '/api/bancos/iban/gerar') {
@@ -199,6 +172,7 @@ export default {
 
       return json({ ok: false, erro: 'ROTA_NAO_ENCONTRADA', mensagem: `Rota "${path}" não existe. Consulte GET /health.` }, 404, rh);
     } catch (e) {
+      if (e && e.status === 413) return json({ ok: false, erro: 'CORPO_MUITO_GRANDE' }, 413, rh);
       return json({ ok: false, erro: 'ERRO_INTERNO', mensagem: 'Falha inesperada ao processar a requisição.' }, 500, rh);
     }
   }
