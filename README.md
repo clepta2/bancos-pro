@@ -43,7 +43,7 @@ npm test
 
 Sem chave de API: nenhuma chave é exigida nem eleva o limite. Leitura pública com limite por IP de **30 req/min e 500 req/dia** (janelas em memória por isolate), corpo POST até 16 KB, query até 4 KB, métodos diferentes de GET/POST/OPTIONS retornam `405`. Respostas com dados de conta/chave Pix/IBAN/boleto vão com `Cache-Control: no-store`; listagem pública de instituições pode ter cache público de 1h.
 
-> **Estado em 2026-12-15:** o host documentado `bancos-pro-api.maputo2.workers.dev` respondeu `404` (Worker não publicado nessa conta). Os exemplos abaixo só funcionam depois de um deploy confirmado; não trate este README como prova de produção no ar.
+> **Estado em 2026-12-15:** host público vivo `https://bancos-pro-api.sharlayout.workers.dev` (`GET /health` 200 sem chave; busca `q=itau` sem acento encontra Itaú 341). Atenção à divergência: o Worker vivo é uma versão simplificada (30 bancos principais, limite 120 req/min por IP) e **não** é a engine completa deste repositório (base BACEN completa, limite 30/min e 500/dia descrito acima). Não publique o repo por cima do vivo sem decidir essa divergência — pode mudar respostas e limites.
 
 ---
 
@@ -63,7 +63,7 @@ Sem chave de API: nenhuma chave é exigida nem eleva o limite. Leitura pública 
 | GET | `/api/bancos/pix/validar?chave=` | Valida e normaliza chave Pix (CPF, CNPJ, Email, E.164, EVP UUIDv4) |
 
 ```bash
-curl "https://bancos-pro-api.maputo2.workers.dev/api/bancos/conta/validar?banco=341&agencia=2545&conta=02366-1"
+curl "https://bancos-pro-api.sharlayout.workers.dev/api/bancos/conta/validar?banco=341&agencia=2545&conta=02366-1"
 ```
 
 ---
